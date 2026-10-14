@@ -1,0 +1,63 @@
+# Pulls a newer version of AleFunky's Geometry Dash Advance into this project, in the cloud.
+# Run it from the repository's "Actions" tab: "Update from upstream" -> "Run workflow".
+# It runs tools/update_from_upstream.sh, puts the result on a NEW branch (your main branch is
+# never touched) and starts "Build gd_advance.tns" on that branch.  When the build is done, the
+# gd_advance.tns file is under that run's "Artifacts".
+# If upstream changed code the calculator version also changed, the update stops and the files
+# that did not fit are kept as the "update_failed" artifact (see tools/UPDATING.md).
+name: Update from upstream
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream version: main, or a release tag such as v1.0_beta"
+        required: true
+        default: main
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  update:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout this project
+        uses: actions/checkout@v4
+
+      - name: Python 3.12 (upstream's level converter asks for 3.12 or newer)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Update the project from upstream
+        env:
+          REF: ${{ inputs.ref }}
+        run: bash tools/update_from_upstream.sh "$REF"
+
+      - name: Keep the conflict files (only when the update stopped)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update_failed
+          path: update_failed/
+          if-no-files-found: ignore
+
+      - name: Commit to a new branch and start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          rm -rf update_backup_* update_failed
+          BRANCH="upstream-$(printf '%s' "$REF" | tr -c 'A-Za-z0-9._-' '-')-$RUN_NUMBER"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -q -m "Update to upstream $REF"
+          git push -q origin "$BRANCH"
+          # a push made with the built-in token does not start other workflows by itself, so start the build explicitly
+          gh workflow run build-tns.yml --ref "$BRANCH"
+          echo "Updated branch: $BRANCH. The build 'Build gd_advance.tns' was started on it." >> "$GITHUB_STEP_SUMMARY"

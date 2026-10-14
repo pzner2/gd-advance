@@ -1,0 +1,672 @@
+diff -ru ra/graphics/includes.h rb/graphics/includes.h
+--- ra/graphics/includes.h	2026-10-13 13:14:33.333640167 -0400
++++ rb/graphics/includes.h	2026-10-13 13:14:33.338061818 -0400
+@@ -6,7 +6,7 @@
+ extern TILE balls[32];
+ extern TILE ufos[32];
+ extern TILE waves[32];
+-extern TILE sprites_chr[1024-64];
++extern TILE sprites_chr[4096];   /* PORT: was declared [1024-64] but sprites.chr holds 4096 tiles */
+ extern TILE bg_chr[256];
+ extern TILE level_select_chr[512];
+ extern TILE title_screen_chr[512];
+@@ -14,7 +14,7 @@
+ extern TILE animated_sprites[1024];
+ extern TILE level_text_chr[48];
+ extern TILE level_complete_screen[112];
+-extern TILE grounds[256];
++extern TILE grounds[512];         /* PORT: was declared [256] but grounds.chr holds 512 tiles */
+ extern TILE square_background_chr[256];
+ extern TILE circle_background_chr[512];
+ extern TILE line_background_chr[512];
+diff -ru ra/include/collision.h rb/include/collision.h
+--- ra/include/collision.h	2026-10-13 13:14:33.327228398 -0400
++++ rb/include/collision.h	2026-10-13 13:14:33.330241444 -0400
+@@ -1,3 +1,4 @@
++#pragma once
+ #include <tonc.h>
+ #include "memory.h"
+ 
+diff -ru ra/include/defines.h rb/include/defines.h
+--- ra/include/defines.h	2026-10-13 13:14:33.327271059 -0400
++++ rb/include/defines.h	2026-10-13 13:14:33.330337191 -0400
+@@ -1,5 +1,9 @@
+-// Enable DEBUG features
++// DEBUG features (noclip on LEFT, debug overlay on RIGHT inside a level).
++// The port leaves them OFF: on the Nspire the touchpad arrows are easy to brush by accident
++// and would silently switch noclip on. Build with -DGD_KEEP_DEBUG to get them back.
++#ifdef GD_KEEP_DEBUG
+ #define DEBUG
++#endif
+ 
+ 
+ /* LEVEL */
+diff -ru ra/include/main.h rb/include/main.h
+--- ra/include/main.h	2026-10-13 13:14:33.327484592 -0400
++++ rb/include/main.h	2026-10-13 13:14:33.330371449 -0400
+@@ -11,7 +11,6 @@
+ #include "color.h"
+ #include "save.h"
+ #include "defines.h"
+-#include <maxmod.h>
+ 
+ void exit_level();
+ u32 paused_routines();
+\ No newline at end of file
+diff -ru ra/include/memory.h rb/include/memory.h
+--- ra/include/memory.h	2026-10-13 13:14:33.327531544 -0400
++++ rb/include/memory.h	2026-10-13 13:14:33.330733377 -0400
+@@ -1,7 +1,6 @@
+ #pragma once
+ 
+ #include <tonc.h>
+-#include <maxmod.h>
+ #include "sprite_loading.h"
+ #include "sprite_routines.h"
+ #include "defines.h"
+@@ -35,15 +34,15 @@
+     struct_rgb.green = (rgb >> 5) & 0x1f; \
+     struct_rgb.blue = (rgb >> 10) & 0x1f; \
+ 
+-#define REG_MEMCTRL *(vu32*)(REG_BASE + 0x800)
+ 
+ 
+ typedef OBJ_ATTR OAM_SPR;
+-#define UNUSED __unused
++#define UNUSED __attribute__((unused))
+ #define FALLTHROUGH __attribute__ ((fallthrough));
+ #define MAX_OPTIMIZE __attribute__((optimize(3)))
+-#define ARM_CODE __attribute__((target("arm"), section(".iwram"), long_call))
+-#define ROM_DATA __attribute__((section(".rodata,\"a\",%progbits @")))
++/* GBA IWRAM / ROM section placement means nothing on the Nspire. */
++#define ARM_CODE
++#define ROM_DATA
+ 
+ enum UseEffectType {
+     USE_EFFECT_ORB,
+@@ -112,14 +111,7 @@
+ 
+ extern u8 custom_levels;
+ 
+-#define NUM_CHANNELS 16
+ 
+-extern u8 music_data[NUM_CHANNELS * (MM_SIZEOF_MODCH
+-                               +MM_SIZEOF_ACTCH
+-                               +MM_SIZEOF_MIXCH)
+-                               +MM_MIXLEN_16KHZ];
+-
+-extern ALIGN4 u8 mixing_buffer[MM_MIXLEN_16KHZ];
+ 
+ #ifdef DEBUG
+ extern u8 debug_mode;
+diff -ru ra/src/collision.c rb/src/collision.c
+--- ra/src/collision.c	2026-10-13 13:14:33.320242281 -0400
++++ rb/src/collision.c	2026-10-13 13:14:33.323856642 -0400
+@@ -369,10 +369,18 @@
+     u32 block_x = (x >> 4) & (LEVEL_BUFFER_WIDTH - 1); // Get block x in buffer (0-31)
+     u32 block_y = y >> 4;          // Get block y in buffer, not capped for easy level vertical extension
+ 
++    /* PORT FIX: a position far below the level used to index far past level_buffer (the GBA
++     * wrapped such reads/writes around inside its 256 KB of work RAM; on the Nspire they can
++     * hit unmapped memory). Clamp to the last row, which is always inside the buffer. */
++    if (block_y >= MAX_LEVEL_HEIGHT) block_y = MAX_LEVEL_HEIGHT - 1;
++
+     return block_x + block_y * LEVEL_BUFFER_WIDTH;
+ }
+ 
+ ARM_CODE u16 obtain_block(u32 x, u32 y, u32 layer) {
++    // Above the level (negative y) there is never a block
++    if ((s32) y < 0) return 0;
++
+     return level_buffer[layer][obtain_level_buffer_index(x, y)];
+ }
+ 
+diff -ru ra/src/color.c rb/src/color.c
+--- ra/src/color.c	2026-10-13 13:14:33.320347622 -0400
++++ rb/src/color.c	2026-10-13 13:14:33.324065466 -0400
+@@ -3,7 +3,6 @@
+ #include "sprite_loading.h"
+ #include "chr.h"
+ #include "level_select.h"
+-#include "mgba_log.h"
+ #include "math.h"
+ 
+ const COLOR menu_bg_colors[] = {
+diff -ru ra/src/level_routines.c rb/src/level_routines.c
+--- ra/src/level_routines.c	2026-10-13 13:14:33.320382755 -0400
++++ rb/src/level_routines.c	2026-10-13 13:14:33.324096214 -0400
+@@ -2,7 +2,6 @@
+ #include "memory.h"
+ #include "main.h"
+ #include "metatiles.h"
+-#include <maxmod.h>
+ #include "soundbank.h"
+ #include "level_select.h"
+ #include "physics_defines.h"
+@@ -207,12 +206,22 @@
+     if (curr_column >= LEVEL_BUFFER_WIDTH) curr_column = 0;
+ }
+ 
++/* PORT FIX: the camera seams look one row beyond the level buffer when the view reaches the
++ * bottom (or top) of a tall level. The GBA read whatever followed level_buffer in work RAM
++ * (never displayed); on the Nspire a garbage metatile id could index far outside the
++ * metatile table. Keep the row inside the buffer instead. */
++static inline s32 clamp_metatile_row(s32 row) {
++    if (row < 0) return 0;
++    if (row >= MAX_LEVEL_HEIGHT) return MAX_LEVEL_HEIGHT - 1;
++    return row;
++}
++
+ ARM_CODE void scroll_H(u32 layer, s32 mt_count) {
+     for (s32 mt = 0; mt < mt_count; mt += 1) {
+         for (s32 vtile = 0; vtile < 2; vtile++) {
+             // Get metatile positions from seam
+             s32 metatile_x = (seam_x >> 4) & (LEVEL_BUFFER_WIDTH - 1);
+-            s32 metatile_y = (seam_y >> 4);
++            s32 metatile_y = clamp_metatile_row(seam_y >> 4);
+ 
+             // Get metatile from the buffer
+             s32 metatile = level_buffer[layer][metatile_x + (metatile_y * LEVEL_BUFFER_WIDTH)];
+@@ -241,7 +250,7 @@
+     for (s32 htile = 0; htile < 31; htile += 1) {
+         // Get metatile positions from seam
+         s32 metatile_x = (seam_x >> 4) & (LEVEL_BUFFER_WIDTH - 1);
+-        s32 metatile_y = (seam_y >> 4);
++        s32 metatile_y = clamp_metatile_row(seam_y >> 4);
+         
+         // Get metatile from the buffer
+         s32 metatile = level_buffer[layer][metatile_x + (metatile_y * LEVEL_BUFFER_WIDTH)];
+@@ -748,7 +757,6 @@
+ }
+ 
+ void reset_level() {
+-    if (!in_practice_mode) mmStop();
+     update_flags = UPDATE_OAM | UPDATE_SCROLL;
+     
+     nextSpr = 0;
+@@ -1910,7 +1918,7 @@
+                 u32 y_pos = scroll_y_origin + y;
+ 
+                 // Get metatile y
+-                s32 metatile_y = (y_pos >> 4);
++                s32 metatile_y = clamp_metatile_row(y_pos >> 4);
+                 
+                 // Get metatile from the buffer
+                 u16 block_id = level_buffer[layer][metatile_x + (metatile_y * LEVEL_BUFFER_WIDTH)];
+@@ -1937,9 +1945,16 @@
+ }
+ 
+ u32 get_sprite_fade_index(struct Object curr_object) {
+-    u32 relative_x = curr_object.x + 8 - (scroll_x >> SUBPIXEL_BITS);
++    s32 relative_x = (s32) (curr_object.x + 8 - (scroll_x >> SUBPIXEL_BITS));
+ 
+-    return fade_frame_table[relative_x >> 4];
++    /* PORT FIX: objects that are partly off screen gave an index outside the 16-entry
++     * table (negative values wrapped to a huge u32). The GBA read harmless open-bus data
++     * there; on the Nspire that read can hit unmapped memory. Clamp to the edge columns. */
++    s32 index = relative_x >> 4;
++    if (index < 0) index = 0;
++    if (index > 15) index = 15;
++
++    return fade_frame_table[index];
+ }
+ 
+ void modify_fade_block(u16 block_id, s32 calculated_x, s32 calculated_y, u32 layer, u32 frame_id) {
+@@ -2003,16 +2018,6 @@
+     // Draw player 1
+     draw_player();
+ 
+-    // Start the song once the player goes from negative to positive x position, if not in practice mode
+-    if ((last_player_x < 0) != (curr_player.player_x < 0) && !in_practice_mode) {
+-#ifdef INCLUDE_ENDLESS
+-        mm_pmode loop = (loaded_level_id == endless_ID ? MM_PLAY_LOOP : MM_PLAY_ONCE);
+-#else
+-        mm_pmode loop = MM_PLAY_ONCE;
+-#endif
+-        mmStart(loaded_song_id, loop);
+-    }
+-
+     player_1 = curr_player;
+ 
+     if (player_death) return;
+diff -ru ra/src/main.c rb/src/main.c
+--- ra/src/main.c	2026-10-13 13:14:33.320449532 -0400
++++ rb/src/main.c	2026-10-13 13:14:33.325099673 -0400
+@@ -3,12 +3,8 @@
+ #include "memory.h"
+ #include "metatiles.h"
+ #include "physics_defines.h"
+-#include <maxmod.h>
+-#include "soundbank.bin.h"
+-#include "soundbank.h"
+ #include "level_select.h"
+ #include "title_screen.h"
+-#include "sound_test.h"
+ #include "icon_kit.h"
+ #include "math.h"
+ 
+@@ -16,7 +12,6 @@
+ void hblank_lvl_select_handler();
+ 
+ void vblank_handler() {
+-    mmVBlank();
+ 
+     // Only use the update handler on a level
+     if (game_state == STATE_PLAYING && frame_finished) {
+@@ -85,124 +80,9 @@
+     // Advance rng seed
+     qran();
+ 
+-    // Run sound
+-    mmFrame();
+ }
+ 
+-IWRAM_CODE void hang() {
+-    // Hang so SRAM doesn't get corrupted
+-    while (TRUE) {
+-        ;;
+-    }
+-}
+-
+-void init_maxmod() {
+-    u8* myData;
+-    mm_gba_system mySystem;
+- 
+-    // Allocate data for channel buffers & wave buffer (malloc'd data goes to EWRAM)
+-    // Use the SIZEOF definitions to calculate how many bytes to reserve
+-    myData = music_data;
+-    
+-    // Setup system info
+-    // 16KHz software mixing rate, select from mm_mixmode
+-    mySystem.mixing_mode       = MM_MIX_16KHZ;
+-
+-    // Number of module/mixing channels
+-    // Higher numbers offer better polyphony at the expense
+-    // of more memory and/or CPU usage
+-    mySystem.mod_channel_count = NUM_CHANNELS;
+-    mySystem.mix_channel_count = NUM_CHANNELS;
+-    
+-    // Assign memory blocks to pointers
+-    mySystem.module_channels   = (mm_addr)(myData+0);
+-    mySystem.active_channels   = (mm_addr)(myData+(NUM_CHANNELS*MM_SIZEOF_MODCH));
+-    mySystem.mixing_channels   = (mm_addr)(myData+(NUM_CHANNELS*(MM_SIZEOF_MODCH
+-	                                             +MM_SIZEOF_ACTCH)));
+-    mySystem.mixing_memory     = (mm_addr)mixing_buffer;
+-    mySystem.wave_memory       = (mm_addr)(myData+(NUM_CHANNELS*(MM_SIZEOF_MODCH
+-                                                     +MM_SIZEOF_ACTCH
+-                                                     +MM_SIZEOF_MIXCH)));
+-    // Pass soundbank address
+-    mySystem.soundbank         = (mm_addr)soundbank_bin;
+-
+-    mmInit( &mySystem );
+-    // 85% volume
+-    mmSetModuleVolume(819);
+-    irq_init(NULL);
+-    irq_set(II_VBLANK, vblank_handler, 0);
+-    irq_set(II_HBLANK, hblank_lvl_select_handler, 0);
+-    irq_set(II_GAMEPAK, hang, 0);
+-    irq_enable(II_VBLANK);
+-    irq_disable(II_HBLANK);
+-    
+-}
+-
+-#define MEM_CHECK_MAGIC 14021968
+-#define MEM_CHECK_SIZE  16
+-
+-const u32 ROM_MAGIC[MEM_CHECK_SIZE] = {
+-    MEM_CHECK_MAGIC + 0,
+-    MEM_CHECK_MAGIC + 1,
+-    MEM_CHECK_MAGIC + 2,
+-    MEM_CHECK_MAGIC + 3,
+-    MEM_CHECK_MAGIC + 4,
+-    MEM_CHECK_MAGIC + 5,
+-    MEM_CHECK_MAGIC + 6,
+-    MEM_CHECK_MAGIC + 7,
+-    MEM_CHECK_MAGIC + 8,
+-    MEM_CHECK_MAGIC + 9,
+-    MEM_CHECK_MAGIC + 10,
+-    MEM_CHECK_MAGIC + 11,
+-    MEM_CHECK_MAGIC + 12,
+-    MEM_CHECK_MAGIC + 13,
+-    MEM_CHECK_MAGIC + 14,
+-    MEM_CHECK_MAGIC + 15,
+-};
+-
+-EWRAM_CODE u32 check_rom_waitstate(u32 mask) {
+-    REG_WSCNT = mask;
+-
+-    // check sequential read (S)
+-    for (s32 i = 0; i < MEM_CHECK_SIZE; i++) {
+-        if (*(vs32*)&ROM_MAGIC[i] != (MEM_CHECK_MAGIC + i)) {
+-            // Read failed, reset to default values
+-            REG_WSCNT = WS_ROM0_N4 | WS_ROM0_S2 | WS_PREFETCH;
+-            return FALSE;
+-        }
+-    }
+-
+-    // check non-sequential read (N)
+-    for (s32 i = 0, j = MEM_CHECK_SIZE - 1; i < MEM_CHECK_SIZE; i++, j--) {
+-        u8 L = *(vs32*)&ROM_MAGIC[i] == (MEM_CHECK_MAGIC + i);
+-        u8 R = *(vs32*)&ROM_MAGIC[j] == (MEM_CHECK_MAGIC + j);
+-
+-        // If the values are the same, then continue checking
+-        if (L && R) continue;
+-
+-        // Read failed, reset to default values
+-        REG_WSCNT = WS_ROM0_N4 | WS_ROM0_S2 | WS_PREFETCH;
+-        return FALSE;
+-    }
+ 
+-    return TRUE;
+-}
+-
+-const u32 WSCNT_MASK[] = {
+-    WS_ROM0_N2 | WS_ROM0_S1 | WS_PREFETCH | WS_SRAM_8,
+-    WS_ROM0_N3 | WS_ROM0_S1 | WS_PREFETCH | WS_SRAM_8,
+-    WS_ROM0_N3 | WS_ROM0_S2 | WS_PREFETCH | WS_SRAM_8,
+-    WS_ROM0_N4 | WS_ROM0_S1 | WS_PREFETCH | WS_SRAM_8,
+-};
+-
+-void rom_waitstates() {
+-    for (u32 i = 0; i < (sizeof(WSCNT_MASK) / sizeof(u32)); i++)
+-    {
+-        if (check_rom_waitstate(WSCNT_MASK[i])) {
+-            break;
+-        }
+-    }
+-}
+ void main_loop();
+ 
+ void init_variables() {
+@@ -210,22 +90,21 @@
+     gamemode_upload_buffer[ID_PLAYER_2] = -1;
+ }
+ 
+-int __attribute__((target("arm"))) main() {
+-    __asm__(
+-        "STMDB SP!, {R4-R6, LR}"
+-    );
+-    
+-    init_maxmod();
+-
+-    rom_waitstates();
++/* Entry point called by the platform layer (port/platform_*.c).
++ * GBA-only start-up (Maxmod init, ROM wait-state probing, VBlank/GamePak IRQ
++ * set-up, inline-asm register save) is gone; the VBlank handler is now called
++ * from VBlankIntrWait() once per frame (see port/frame.c). */
++int game_main() {
++    irq_init(NULL);
++    irq_set(II_HBLANK, hblank_lvl_select_handler, 0);
++    irq_disable(II_HBLANK);
+ 
+     init_sram();
+ 
+     init_variables();
+ 
+     game_state = STATE_TITLE_SCREEN;
+-    
+-    mmStart(MOD_MENU, MM_PLAY_LOOP);
++
+ 
+     // Set blending registers
+     REG_BLDCNT = BLD_BUILD(BLD_OBJ, BLD_BG0 | BLD_BG1 | BLD_BG2, BLD_MODE(1));
+@@ -253,10 +132,6 @@
+                 icon_kit_loop();
+                 break;
+ 
+-            case STATE_SOUND_TEST:
+-                sound_test_loop();
+-                break;
+-        
+             case STATE_PLAYING:
+                 game_loop();
+                 break;
+@@ -317,8 +192,6 @@
+ }
+ 
+ void exit_level() {
+-    mmStop();
+-    mmEffect(SFX_LEVEL_EXIT);
+     game_state = STATE_LEVEL_SELECT;      
+     memcpy32(palette_buffer, pal_bg_mem, 256);
+     clear_checkpoints();
+@@ -326,8 +199,6 @@
+     screen_mirrored = FALSE;
+ 
+     fade_out();
+-
+-    mmStart(MOD_MENU, MM_PLAY_LOOP);
+ }
+ 
+ void level_loop() {
+@@ -349,7 +220,6 @@
+             game_state = STATE_LEVEL_SELECT;      
+             memcpy32(palette_buffer, pal_bg_mem, 256);
+             fade_out();
+-            mmStart(MOD_MENU, MM_PLAY_LOOP);
+             clear_checkpoints();
+             complete_cutscene = FALSE;        
+             cutscene_frame = 0;
+@@ -392,7 +262,6 @@
+         
+ 
+         if (player_death) {
+-            mmEffect(SFX_EXPLOSION);
+             set_new_best(get_level_progress(), in_practice_mode);
+             reset_level();
+ 
+@@ -444,7 +313,6 @@
+     update_flags = UPDATE_NONE;
+     // Dim screen
+     clr_blend_fast(palette_buffer, (COLOR*) black_buffer, pal_bg_mem, 512, 16);
+-    mmPause();
+ 
+     while (1) {
+         key_poll();
+@@ -475,10 +343,7 @@
+                 frame_finished = TRUE;
+ 
+                 fade_in_level();
+-                mmStop();
+             } else {
+-                // Start practice song
+-                mmStart(MOD_PRACTICE, MM_PLAY_LOOP);
+                 put_practice_gui();
+             }
+             break;
+@@ -495,7 +360,6 @@
+ 
+     clr_blend_fast(palette_buffer, (COLOR*) black_buffer, pal_bg_mem, 512, 0);
+ 
+-    mmResume();
+ 
+     return 0;
+ }
+diff -ru ra/src/memory.c rb/src/memory.c
+--- ra/src/memory.c	2026-10-13 13:14:33.320559215 -0400
++++ rb/src/memory.c	2026-10-13 13:14:33.325115834 -0400
+@@ -69,14 +69,6 @@
+ // If the current level select menu is for custom levels
+ u8 custom_levels;
+ 
+-EWRAM_DATA u8 music_data[NUM_CHANNELS * (MM_SIZEOF_MODCH
+-                               +MM_SIZEOF_ACTCH
+-                               +MM_SIZEOF_MIXCH)
+-                               +MM_MIXLEN_16KHZ];
+-
+-
+-ALIGN4 u8 mixing_buffer[MM_MIXLEN_16KHZ];
+-
+ #ifdef DEBUG
+ // 0 : off | 1 : on
+ u8 debug_mode = 0;
+diff -ru ra/src/menus/level_select.c rb/src/menus/level_select.c
+--- ra/src/menus/level_select.c	2026-10-13 13:14:33.320659497 -0400
++++ rb/src/menus/level_select.c	2026-10-13 13:14:33.324202113 -0400
+@@ -4,9 +4,6 @@
+ #include "tonc_tte.h"
+ #include "pusab.h"
+ #include "posprintf.h"
+-#include <maxmod.h>
+-#include "soundbank.bin.h"
+-#include "soundbank.h"
+ #include "physics_defines.h"
+ #include <string.h>
+ #include <ctype.h>
+@@ -402,8 +399,6 @@
+         if (key_hit(KEY_A | KEY_START)) {
+             // Start the level
+             loaded_level_id = level_id;
+-            mmStop();
+-            mmEffect(SFX_LEVEL_ENTER);
+             for (s32 i = 0; i < 30; i++) {
+                 VBlankIntrWait();
+             }
+diff -ru ra/src/menus/title_screen.c rb/src/menus/title_screen.c
+--- ra/src/menus/title_screen.c	2026-10-13 13:14:33.320703677 -0400
++++ rb/src/menus/title_screen.c	2026-10-13 13:14:33.324270694 -0400
+@@ -4,9 +4,6 @@
+ #include "tonc_tte.h"
+ #include "pusab.h"
+ #include "posprintf.h"
+-#include <maxmod.h>
+-#include "soundbank.bin.h"
+-#include "soundbank.h"
+ #include "physics_defines.h"
+ #include <string.h>
+ #include <ctype.h>
+@@ -124,12 +121,6 @@
+             break;
+         }
+ 
+-        // Sound test
+-        if (key_hit(KEY_SELECT)) {
+-            game_state = STATE_SOUND_TEST;
+-            break;
+-        }
+-
+         // Do scroll
+         title_screen_scroll_x += SPEED_1x;
+ 
+diff -ru ra/src/metaspr.c rb/src/metaspr.c
+--- ra/src/metaspr.c	2026-10-13 13:14:33.320725971 -0400
++++ rb/src/metaspr.c	2026-10-13 13:14:33.324296279 -0400
+@@ -156,6 +156,9 @@
+ 
+ // Menu
+ 
++/* PORT FIX: the original table had no CENTER word (every record is 7 words), so the
++ * 0xffff terminator was consumed as the record's center and oam_metaspr() then read one
++ * word past the table, drawing whatever data happened to follow it in memory. */
+ const u16 menuStarSpr[] = {
+     ATTR0_4BPP | ATTR0_SQUARE,
+     ATTR1_SIZE_8x8,
+@@ -163,6 +166,7 @@
+     0,
+     0,
+     PRIO_IDOFF(0, 0, 0), // id offset
++    CENTER(0, 0),
+ 
+     0xffff
+ };
+diff -ru ra/src/player.c rb/src/player.c
+--- ra/src/player.c	2026-10-13 13:14:33.321591355 -0400
++++ rb/src/player.c	2026-10-13 13:14:33.324374924 -0400
+@@ -1,8 +1,5 @@
+ #include "main.h"
+ #include "physics_defines.h"
+-#include <maxmod.h>
+-#include "soundbank.bin.h"
+-#include "soundbank.h"
+ #include "level_select.h"
+ #include "math.h"
+ 
+@@ -809,7 +806,6 @@
+ 
+     if (cutscene_frame == TOTAL_CUTSCENE_FRAMES - 2) {
+         set_new_best(100, in_practice_mode); // Complete level
+-        mmEffect(SFX_LEVEL_COMPLETE);
+     }
+ 
+     if (cutscene_frame < EXIT_CUTSCENE_FRAME) {
+diff -ru ra/src/sprite_loading.c rb/src/sprite_loading.c
+--- ra/src/sprite_loading.c	2026-10-13 13:14:33.321660301 -0400
++++ rb/src/sprite_loading.c	2026-10-13 13:14:33.324958576 -0400
+@@ -375,62 +375,39 @@
+     }
+ }
+ 
+-#define MIXING_BUFFER_SHORT_SIZE (s32)(sizeof(mixing_buffer) / 2)
+-
++/* ---------------------------------------------------------------------------
++ * AUDIO REMOVAL NOTE
++ * On the GBA the "pulsing" decoration objects scaled with the loudness (RMS) of
++ * Maxmod's software mixing buffer, so they pulsed on every new note. With the
++ * audio engine gone that buffer would be silent forever, which would pin every
++ * pulsing object at its minimum size. Instead the same envelope generator is
++ * now triggered by a fixed beat (120 BPM at 60 fps = every 30 frames). The
++ * envelope itself (instant jump to 1.0, then 5% decay per frame, floor 0.1) is
++ * byte-for-byte the original maths.
++ * ------------------------------------------------------------------------- */
+ #define AMP_DECAY float2fx(0.05f)
+ #define AMP_I_DECAY (float2fx(1.f) - AMP_DECAY)
++#define PULSE_BEAT_FRAMES 30
+ 
+-#define RMS_THRESH_MULTIPLIER float2fx(1.5f)
+-
+-ARM_CODE s32 calculate_amplitude(FIXED rms) {
+-    static FIXED prev = 0;
++ARM_CODE s32 calculate_amplitude(u32 beat_trigger) {
+     static FIXED pulse = 0;
+-    static FIXED avg_delta = 0;
+-    static FIXED prev_rms = 0;
+-
+-    FIXED delta = rms - prev;
+-    FIXED abs_delta = ABS(delta);
+-
+-    // Low-pass filter the delta
+-    avg_delta = avg_delta + fxmul((abs_delta - avg_delta), float2fx(0.1f));
+ 
+-    // Detect note change: large RMS increase indicates a new note
+-    FIXED rms_delta = rms - prev_rms;
+-    FIXED abs_rms_delta = ABS(rms_delta);
+-    FIXED rms_thresh = fxmul(avg_delta, RMS_THRESH_MULTIPLIER);
+-    
+-    if (abs_rms_delta > rms_thresh && rms_delta > 0) {
+-        // Note changed, do pulse
+-        pulse = int2fx(1);
+-    }
++    // Beat detected: do pulse
++    if (beat_trigger) pulse = int2fx(1);
+ 
+     pulse = fxmul(pulse, AMP_I_DECAY);
+ 
+     if (pulse > int2fx(1)) pulse = int2fx(1);
+     if (pulse < float2fx(0.1f)) pulse = float2fx(0.1f);
+ 
+-    prev = rms;
+-    prev_rms = rms;
+-    
+     return pulse;
+ }
+ 
+ ARM_CODE void scale_pulsing_objects() {
+     obj_aff_identity(&obj_aff_buffer[AFF_SLOT_PULSING]);
+     obj_aff_identity(&obj_aff_buffer[AFF_SLOT_PULSING_ORB]);
+-    u16 *mix_buffer_ptr = (u16 *) mixing_buffer;
+-
+-    // Get sum
+-    u32 sum = 0;
+-    for (int i = 0; i < MIXING_BUFFER_SHORT_SIZE; i++) {
+-        s32 v = (s16)mix_buffer_ptr[i];
+-        sum += (v * v) >> 8;   // Scaling to avoid overflow
+-    }
+-
+-    u32 mean = sum / MIXING_BUFFER_SHORT_SIZE;
+-    FIXED rms = Sqrt(int2fx(mean));
+ 
+-    FIXED final_value = calculate_amplitude(rms);
++    FIXED final_value = calculate_amplitude((global_timer % PULSE_BEAT_FRAMES) == 0);
+     pulsing_value = final_value;
+ 
+     s32 mult = (screen_mirrored ? -1 : 1);

@@ -1,0 +1,72 @@
+# Builds gd_advance.tns in the cloud (no toolchain needed on your own computer).
+# Recipe follows the Ndless wiki ("C and assembly development introduction") and the CI used
+# by the Ndless project itself. The first run builds the ARM toolchain (about 30 minutes);
+# later runs reuse it from the cache and take a few minutes.
+name: Build gd_advance.tns
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      extra_cflags:
+        description: "Optional extra compiler flags - leave EMPTY normally.  For the exit/timer test: -DGD_TIMER_FORCE=0"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout this project
+        uses: actions/checkout@v4
+
+      - name: Checkout Ndless
+        uses: actions/checkout@v4
+        with:
+          repository: ndless-nspire/Ndless
+          path: ndless
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils g++ gcc git libboost-program-options-dev libgmp-dev \
+            libmpc-dev libmpfr-dev libtool-bin python3-dev texinfo wget zlib1g-dev
+
+      - name: Cache the Ndless toolchain
+        id: toolchain-cache
+        uses: actions/cache@v4
+        with:
+          path: ndless/ndless-sdk/toolchain/install
+          key: ndless-toolchain-${{ runner.os }}-${{ hashFiles('ndless/ndless-sdk/toolchain/build_toolchain.sh') }}
+
+      - name: Build the ARM toolchain (first run only)
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        working-directory: ndless/ndless-sdk/toolchain
+        run: ./build_toolchain.sh
+
+      - name: Put the Ndless SDK on the PATH
+        run: |
+          echo "$GITHUB_WORKSPACE/ndless/ndless-sdk/toolchain/install/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/ndless/ndless-sdk/bin" >> "$GITHUB_PATH"
+
+      - name: Build Ndless and the SDK tools
+        working-directory: ndless
+        run: make -j4
+
+      - name: Check the port on the PC (self-tests, renderer, levels, pacer) - reported, never blocks the build
+        continue-on-error: true
+        run: tests/run_tests.sh
+
+      - name: Build gd_advance.tns
+        env:
+          XCF: ${{ inputs.extra_cflags }}
+        run: make -j4 EXTRA_CFLAGS="$XCF"
+
+      - name: Keep the result
+        uses: actions/upload-artifact@v4
+        with:
+          name: gd_advance
+          path: |
+            gd_advance.tns
+            gd_advance.prg.tns

@@ -1,0 +1,35 @@
+# Host (PC) build used to verify the port: runs the real game + software PPU headless.
+CC      ?= gcc
+BUILD   ?= build/host
+BIN     ?= gd_host
+EXTRA   ?=
+ifdef SAN
+SANFLAGS := -fsanitize=address,undefined -fno-sanitize=object-size -fsanitize-recover=address -fno-omit-frame-pointer
+endif
+CFLAGS  := $(SANFLAGS) -O1 -g -std=gnu99 -funsigned-char -fwrapv -fno-strict-aliasing -w \
+           -Iport/shim -Iport -iquote include -iquote include/menus -iquote levels -iquote src -iquote . -MMD -MP $(EXTRA)
+GAME_SRC := $(wildcard src/*.c) $(wildcard src/menus/*.c) $(shell find levels graphics -name "*.c")
+PORT_SRC := port/level_loader.c port/physics.c port/render.c port/frame.c port/math_port.c port/save_port.c port/port_main.c \
+            port/platform_host.c port/shim/tonc_shim.c port/shim/tonc_sin_lut.c port/shim/tonc_tte.c
+ASM_SRC  := $(shell find levels graphics -name "*.s")
+ASM_OBJ  := $(patsubst %.s,$(BUILD)/%.o,$(ASM_SRC))
+OBJ      := $(patsubst %.c,$(BUILD)/%.o,$(GAME_SRC) $(PORT_SRC)) $(ASM_OBJ)
+
+$(BIN): $(OBJ)
+	$(CC) $(SANFLAGS) -o $@ $(OBJ)
+
+$(BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# The data .s files are ARM-flavoured GNU as ("@" comments). Strip comments and
+# assemble them with the host assembler: they only contain .word/.hword/.byte/.incbin.
+$(BUILD)/%.o: %.s
+	@mkdir -p $(dir $@)
+	sed -e 's/@.*$$//' -e 's/\.align[[:space:]]*2/.balign 4/' -e 's/^\([[:space:]]*\)\.word[[:space:]]/\1.long /' $< > $(BUILD)/$*.host.s
+	$(CC) -c -x assembler $(BUILD)/$*.host.s -o $@
+
+clean:
+	rm -rf build gd_host gd_host_dbg
+
+-include $(OBJ:.o=.d)

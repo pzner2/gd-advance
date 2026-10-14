@@ -1,0 +1,45 @@
+# Adds your own levels (the .json files in my_levels/) to the project, in the cloud.
+# 1. Upload mylevel.json into the my_levels folder of the repository (github.com -> my_levels -> Add file -> Upload files -> Commit).
+# 2. Actions -> "Add custom levels" -> Run workflow.
+# It runs tools/add_custom_levels.sh, puts the result on a NEW branch (your main branch is never touched) and
+# starts "Build gd_advance.tns" on that branch.  See tools/CUSTOM_LEVELS.md.
+name: Add custom levels
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  add:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout this project
+        uses: actions/checkout@v4
+
+      - name: Python 3.12 (upstream's level converter asks for 3.12 or newer)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Convert my_levels/*.json and add them to the game
+        run: bash tools/add_custom_levels.sh
+
+      - name: Commit to a new branch and start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          rm -rf levels_backup_*
+          BRANCH="custom-levels-$RUN_NUMBER"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -q -m "Add custom levels from my_levels/"
+          git push -q origin "$BRANCH"
+          # a push made with the built-in token does not start other workflows by itself, so start the build explicitly
+          gh workflow run build-tns.yml --ref "$BRANCH"
+          echo "Branch: $BRANCH. The build 'Build gd_advance.tns' was started on it." >> "$GITHUB_STEP_SUMMARY"
